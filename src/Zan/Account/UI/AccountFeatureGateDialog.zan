@@ -1,0 +1,170 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Account;
+using Zan.Gui;
+using Zan.Gui.Widget;
+
+namespace Zan.Account.UI;
+
+// 商业功能通过服务端权益校验（或 RS256 离线签名宽限）后的放行回调。
+public delegate void AccountFeatureAllowedCallback();
+
+// 统一商业功能门禁弹窗（供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）：
+//   - 核心基础功能（view/edit/save/export_pdf/local_file）零登录、零网络立即放行；
+//   - 商业功能（collab/ai/workflow/cloud_sync/enterprise_audit/sso）：
+//       1) 未登录时直接弹出 AccountLoginDialog，登录成功后自动向服务端校验并放行；
+//       2) 已登录时后台异步调用 AccountEntitlementGuard.CheckCommercialFeatureAsync，
+//          通过则回调 onAllowed()，拒绝则弹出清晰提示框并支持一键切换账户/重新登录。
+public static class AccountFeatureGateDialog {
+    public static void RequireFeature(App app, string brandTitle, string productId,
+        string featureKey, string featureDisplayName, string defaultServerUrl,
+        string localDataDir, bool requireOnline, AccountFeatureAllowedCallback onAllowed) {
+        if (app == null) { return; }
+        if (AccountEntitlementGuard.IsFreeCoreFeature(featureKey)) {
+            if (onAllowed != null) { onAllowed(); }
+            return;
+        }
+        AccountReleaseConfig relCfg = AccountReleaseConfig.Current();
+        string brand = relCfg != null ? relCfg.ResolveAppTitle(brandTitle) : ((brandTitle != null && brandTitle.Trim() != "") ? brandTitle.Trim() : "Zan");
+        string fname = (featureDisplayName != null && featureDisplayName.Trim() != "")
+            ? featureDisplayName.Trim()
+            : (featureKey == null ? "商业功能" : featureKey.Trim());
+        string pid = productId == null ? "" : productId.Trim().ToLower();
+        string defSrv = relCfg != null ? relCfg.ResolveAccountServerUrl(defaultServerUrl) : (defaultServerUrl == null ? "" : defaultServerUrl.Trim());
+        if (defSrv == "" && (relCfg == null || !relCfg.fromEmbedded || relCfg.allowExternalOverride)) {
+            string envSrv = Environment.GetEnvironmentVariable("ZAN_ACCOUNT_SERVER_URL");
+            if (envSrv != null) { defSrv = envSrv.Trim(); }
+        }
+
+        AccountSession cur = AccountSessionStore.Load(localDataDir);
+        if (cur == null || !cur.IsAuthenticated()) {
+            AccountLoginDialog.Show(app, brand + " · " + fname, pid, defSrv, localDataDir, null, (AccountSession loggedIn) => {
+                if (loggedIn == null || !loggedIn.IsAuthenticated()) { return; }
+                AccountFeatureGateWorker postWorker = new AccountFeatureGateWorker(
+                    app, brand, pid, featureKey, fname, defSrv, localDataDir, loggedIn, requireOnline, onAllowed);
+                postWorker.AttachTask(Task.Spawn(postWorker.RunVerifyAsync()));
+            });
+            return;
+        }
+
+        AccountFeatureGateWorker worker = new AccountFeatureGateWorker(
+            app, brand, pid, featureKey, fname, defSrv, localDataDir, cur, requireOnline, onAllowed);
+        worker.AttachTask(Task.Spawn(worker.RunVerifyAsync()));
+    }
+
+    internal static void ShowDeniedModal(App app, string brand, string pid, string featureKey,
+        string featureName, string reason, string defaultServerUrl, string localDataDir,
+        bool requireOnline, AccountFeatureAllowedCallback onAllowed) {
+        if (app == null) { return; }
+        string detail = (reason != null && reason.Trim() != "")
+            ? reason.Trim()
+            : ("当前账户无权使用「" + featureName + "」");
+
+        Flex body = Flex.Column();
+        body.ClassName = "column gap-small";
+        Label msgLbl = new Label("商业功能「" + featureName + "」校验未通过：\n" + detail);
+        msgLbl.SetWrap(true);
+        msgLbl.InlineStyle("width:100%;min-width:0");
+        body.Add(msgLbl);
+
+        Label hintLbl = new Label("基础本地编辑、保存与导出功能仍可免登录离线使用；如需启用商业功能，请登录已订阅账户或联网刷新授权。");
+        hintLbl.ClassName = "text-secondary";
+        hintLbl.SetWrap(true);
+        hintLbl.InlineStyle("width:100%;min-width:0");
+        body.Add(hintLbl);
+
+        Modal dialog = new Modal(brand + " · 商业授权提示");
+        dialog.Width(460);
+        Flex wrap = Flex.Column();
+        wrap.ClassName = "column flex-1";
+        wrap.InlineStyle("padding:4px 0 12px 0;min-height:0");
+        wrap.Add(body);
+        dialog.Content(wrap);
+
+        Button loginBtn = new Button("账户管理 / 切换登录");
+        loginBtn.ControlId = "ZanGateLoginBtn";
+        loginBtn.ClassName = "primary small";
+
+        Button closeBtn = new Button("暂不使用");
+        closeBtn.ControlId = "ZanGateCloseBtn";
+        closeBtn.ClassName = "secondary small";
+
+        loginBtn.Click.Add(() => {
+            dialog.Hide();
+            AccountSession cur = AccountSessionStore.Load(localDataDir);
+            AccountLoginDialog.Show(app, brand, pid, defaultServerUrl, localDataDir, cur, (AccountSession updated) => {
+                if (updated != null && updated.IsAuthenticated()) {
+                    AccountFeatureGateWorker retryWorker = new AccountFeatureGateWorker(
+                        app, brand, pid, featureKey, featureName, defaultServerUrl, localDataDir, updated, requireOnline, onAllowed);
+                    retryWorker.AttachTask(Task.Spawn(retryWorker.RunVerifyAsync()));
+                }
+            });
+        });
+        closeBtn.Click.Add(() => { dialog.Hide(); });
+        dialog.Close.Add(() => {
+            app.Post(() => {
+                loginBtn.Click.Clear();
+                closeBtn.Click.Clear();
+                dialog.Close.Clear();
+            });
+        });
+
+        dialog.Actions(new List<Control> { closeBtn, loginBtn });
+        dialog.Show(app);
+    }
+}
+
+class AccountFeatureGateWorker {
+    App app;
+    string brand;
+    string productId;
+    string featureKey;
+    string featureName;
+    string defaultServerUrl;
+    string localDataDir;
+    AccountSession session;
+    bool requireOnline;
+    AccountFeatureAllowedCallback onAllowed;
+    long taskHandle;
+
+    public AccountFeatureGateWorker(App app, string brand, string productId, string featureKey,
+        string featureName, string defaultServerUrl, string localDataDir, AccountSession session,
+        bool requireOnline, AccountFeatureAllowedCallback onAllowed) {
+        this.app = app;
+        this.brand = brand;
+        this.productId = productId;
+        this.featureKey = featureKey;
+        this.featureName = featureName;
+        this.defaultServerUrl = defaultServerUrl;
+        this.localDataDir = localDataDir;
+        this.session = session;
+        this.requireOnline = requireOnline;
+        this.onAllowed = onAllowed;
+        this.taskHandle = 0L;
+    }
+
+    public void AttachTask(long handle) {
+        this.taskHandle = handle;
+    }
+
+    public async void RunVerifyAsync() {
+        AccountEntitlementVerifyResult res = await AccountEntitlementGuard.CheckCommercialFeatureAsync(
+            this.session, this.productId, this.featureKey, this.localDataDir, null, this.requireOnline);
+        bool ok = res != null && res.allowed;
+        string reason = (res != null && res.reason != null) ? res.reason : "商业授权校验未通过";
+        this.app.Post(() => {
+            if (ok) {
+                if (this.onAllowed != null) {
+                    this.onAllowed();
+                }
+                this.app.RequestRedraw();
+                return;
+            }
+            AccountFeatureGateDialog.ShowDeniedModal(
+                this.app, this.brand, this.productId, this.featureKey, this.featureName,
+                reason, this.defaultServerUrl, this.localDataDir, this.requireOnline, this.onAllowed);
+            this.app.RequestRedraw();
+        });
+    }
+}

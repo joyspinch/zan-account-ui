@@ -1,0 +1,11 @@
+name = "Zan.Account.UI"
+namespace_root = "Zan.Account.UI"
+version = "1.0.0"
+description = "Reusable Zan.Gui login, account status, and suite-wide session dialog for ZanOffice, ZanMind, ZanCAD, and ZanPS"
+author = "Zan Team"
+license = "MIT"
+capabilities = ["File", "Net", "Native", "Clipboard"]
+
+[dependencies]
+Zan.Account = { version = "^1.0.0", source = "github:joyspinch/zan-account#main" }
+Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
