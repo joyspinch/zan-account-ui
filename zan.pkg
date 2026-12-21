@@ -9,3 +9,4 @@ capabilities = ["File", "Net", "Native", "Clipboard", "Process"]
 [dependencies]
 Zan.Account = { version = "^1.0.0", source = "github:joyspinch/zan-account#main" }
 Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
