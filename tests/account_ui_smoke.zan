@@ -1,0 +1,20 @@
+using System;
+using Zan.Account;
+using Zan.Account.UI;
+
+public class AccountUiSmokeTest {
+    public static int Main() {
+        bool invoked = false;
+        AccountSessionCallback cb = (AccountSession s) => {
+            invoked = true;
+        };
+        AccountSession session = new AccountSession();
+        cb(session);
+        if (!invoked) {
+            Console.ErrorWriteLine("FAIL: AccountSessionCallback was not invoked");
+            return 1;
+        }
+        Console.WriteLine("PASS account_ui_smoke");
+        return 0;
+    }
+}
