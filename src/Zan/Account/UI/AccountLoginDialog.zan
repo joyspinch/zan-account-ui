@@ -475,3 +475,6 @@ class AccountLoginWorker {
         });
     }
 }
+
+// 账户登录、刷新或退出后通知宿主应用的统一回调委托。
+public delegate void AccountSessionCallback(AccountSession session);
