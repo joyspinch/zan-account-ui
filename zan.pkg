@@ -10,3 +10,4 @@ capabilities = ["File", "Net", "Native", "Clipboard"]
 Zan.Account = { version = "^1.0.0", source = "github:joyspinch/zan-account#main" }
 Zan.AppUpdate = { version = "^1.0.0", source = "github:joyspinch/zan-appupdate#main" }
 Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Security = "^1.0.0"
