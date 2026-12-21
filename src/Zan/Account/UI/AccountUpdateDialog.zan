@@ -1,0 +1,314 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using Zan.Account;
+using Zan.Account.Update;
+using Zan.AppUpdate;
+using Zan.Gui;
+using Zan.Gui.Widget;
+
+namespace Zan.Account.UI;
+
+// 跨应用通用商业自动更新与版本回滚弹窗（纯 Zan.Gui 标准控件，后台异步，零 UI 阻塞）：
+//   - 支持启动时静默检查（仅当内嵌或显式配置了 updateServerUrl 时执行，默认离线零打扰）；
+//   - 支持交互式检查更新、切换发布渠道（stable / beta）、核验 RSA 清单签名、查看更新日志、一键升级与一键回滚。
+public static class AccountUpdateDialog {
+    public static void CheckSilentlyOnStartup(App app, string defaultAppName, string currentVersion,
+        string productId, string localDataDir, string fallbackUpdateUrl) {
+        if (app == null) { return; }
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        string feed = rel != null ? rel.ResolveUpdateServerUrl(fallbackUpdateUrl) : (fallbackUpdateUrl == null ? "" : fallbackUpdateUrl.Trim());
+        if (feed == "") { return; }
+        string ch = rel != null ? rel.ResolveReleaseChannel("stable") : "stable";
+        string appTitle = rel != null ? rel.ResolveAppTitle(defaultAppName) : defaultAppName;
+        AccountSilentUpdateWorker worker = new AccountSilentUpdateWorker(app, appTitle, currentVersion, ch, feed);
+        worker.AttachTask(Task.Spawn(worker.RunAsync()));
+    }
+
+    public static void Show(App app, string defaultAppName, string currentVersion,
+        string productId, string localDataDir, string fallbackUpdateUrl) {
+        if (app == null) { return; }
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        string appTitle = rel != null ? rel.ResolveAppTitle(defaultAppName) : defaultAppName;
+        string initFeed = rel != null ? rel.ResolveUpdateServerUrl(fallbackUpdateUrl) : (fallbackUpdateUrl == null ? "" : fallbackUpdateUrl.Trim());
+        string initChannel = rel != null ? rel.ResolveReleaseChannel("stable") : "stable";
+        bool feedLocked = rel != null && rel.IsUpdateServerLocked();
+        string curVer = (currentVersion != null && currentVersion.Trim() != "") ? currentVersion.Trim() : "1.0.0";
+        string exeDir = SuiteUpdateService.ExeDir();
+
+        string signerDesc = "";
+        bool hasSigner = SuiteUpdateService.ConfigureTrustedSigner(exeDir, out signerDesc);
+
+        Flex body = Flex.Column();
+        body.ClassName = "column gap-small";
+
+        Label verSummary = new Label("当前版本：v" + curVer + " · 平台：" + SuiteUpdateService.OsName() + " · 信任锚：" + signerDesc);
+        verSummary.SetWrap(true);
+        body.Add(verSummary);
+
+        FormGroup form = new FormGroup();
+        form.LabelPlacement("left");
+        form.LabelWidth(88);
+
+        Input feedIn = new Input("https://update.example.com/app 或本地更新目录");
+        feedIn.ControlId = "ZanUpdateFeedInput";
+        feedIn.SetText(initFeed);
+        if (feedLocked) {
+            Label lockedLbl = new Label(initFeed + "（企业发布包已锁定更新源）");
+            lockedLbl.ClassName = "text-secondary";
+            form.Add("更新源", lockedLbl);
+        } else {
+            form.Add("更新源", feedIn);
+        }
+
+        SelectBox channelBox = SelectBox.FromOptions(new List<string> { "正式版 (stable)", "预览版 (beta)" }, "");
+        channelBox.ControlId = "ZanUpdateChannelSelect";
+        channelBox.SetIndex(initChannel == "beta" ? 1 : 0);
+        form.Add("更新渠道", channelBox);
+        body.Add(form);
+
+        Label statusLbl = new Label(initFeed != "" ? "点击「检查更新」获取最新签名版本信息" : "当前为离线运行态；填写或由发布包内嵌更新源后即可检查更新");
+        statusLbl.ControlId = "ZanUpdateStatus";
+        statusLbl.SetWrap(true);
+        body.Add(statusLbl);
+
+        TextArea notesArea = new TextArea();
+        notesArea.ControlId = "ZanUpdateNotes";
+        notesArea.ReadOnly(true);
+        notesArea.InlineStyle("width:100%;height:136px");
+        notesArea.SetText("更新说明与 SHA-256 签名核验详情将显示在此处。");
+        body.Add(notesArea);
+
+        Modal dialog = new Modal(appTitle + " · 软件更新与版本回滚");
+        dialog.Width(560);
+        Flex wrap = Flex.Column();
+        wrap.ClassName = "column flex-1";
+        wrap.InlineStyle("padding:4px 0 14px 0;min-height:0");
+        wrap.Add(body);
+        dialog.Content(wrap);
+
+        Button checkBtn = new Button("检查更新");
+        checkBtn.ControlId = "ZanUpdateCheckBtn";
+        checkBtn.ClassName = "primary small";
+
+        Button applyBtn = new Button("下载并升级");
+        applyBtn.ControlId = "ZanUpdateApplyBtn";
+        applyBtn.ClassName = "secondary small";
+        applyBtn.Disabled.Set(true);
+
+        Button rollbackBtn = new Button("回滚上一版本");
+        rollbackBtn.ControlId = "ZanUpdateRollbackBtn";
+        rollbackBtn.ClassName = "secondary small";
+        rollbackBtn.Disabled.Set(!SuiteUpdateService.HasRollbackSnapshot(localDataDir));
+
+        Button closeBtn = new Button("关闭");
+        closeBtn.ControlId = "ZanUpdateCloseBtn";
+        closeBtn.ClassName = "secondary small";
+
+        bool busy = false;
+        SuiteUpdateCheckResult latestCheck = null;
+
+        checkBtn.Click.Add(() => {
+            if (busy) { return; }
+            string feed = feedLocked ? initFeed : feedIn.GetText();
+            if (feed == null || feed.Trim() == "") {
+                statusLbl.Text.Set("请先填写更新服务器地址（HTTPS / 本机地址）或本地更新目录路径");
+                app.RequestRedraw();
+                return;
+            }
+            string ch = channelBox.Selected() == 1 ? "beta" : "stable";
+            busy = true;
+            latestCheck = null;
+            checkBtn.Disabled.Set(true);
+            applyBtn.Disabled.Set(true);
+            statusLbl.Text.Set("正在连接更新源并核验 RSA 签名清单...");
+            app.RequestRedraw();
+
+            AccountUpdateModalWorker worker = new AccountUpdateModalWorker(
+                app, dialog, checkBtn, applyBtn, rollbackBtn, statusLbl, notesArea,
+                feed.Trim(), curVer, ch, exeDir, localDataDir, hasSigner);
+            worker.AttachTask(Task.Spawn(worker.RunCheckAsync((SuiteUpdateCheckResult res) => {
+                busy = false;
+                latestCheck = res;
+            })));
+        });
+
+        applyBtn.Click.Add(() => {
+            if (busy || latestCheck == null || !latestCheck.hasUpdate || latestCheck.manifest == null) { return; }
+            busy = true;
+            checkBtn.Disabled.Set(true);
+            applyBtn.Disabled.Set(true);
+            rollbackBtn.Disabled.Set(true);
+            statusLbl.Text.Set("正在下载 v" + latestCheck.remoteVersion + " 并执行 SHA-256 原子校验与备份...");
+            app.RequestRedraw();
+
+            AccountUpdateModalWorker worker = new AccountUpdateModalWorker(
+                app, dialog, checkBtn, applyBtn, rollbackBtn, statusLbl, notesArea,
+                latestCheck.manifestSource, curVer, latestCheck.channel, exeDir, localDataDir, true);
+            worker.AttachTask(Task.Spawn(worker.RunApplyAsync(latestCheck.manifest, () => {
+                busy = false;
+            })));
+        });
+
+        rollbackBtn.Click.Add(() => {
+            if (busy) { return; }
+            string rbMsg = "";
+            bool ok = SuiteUpdateService.RollbackLastUpdate(exeDir, localDataDir, out rbMsg);
+            statusLbl.Text.Set(rbMsg);
+            if (ok) {
+                Message.Success(app, rbMsg);
+            } else {
+                Message.Warning(app, rbMsg);
+            }
+            app.RequestRedraw();
+        });
+
+        closeBtn.Click.Add(() => { dialog.Hide(); });
+        dialog.Close.Add(() => {
+            app.Post(() => {
+                checkBtn.Click.Clear();
+                applyBtn.Click.Clear();
+                rollbackBtn.Click.Clear();
+                closeBtn.Click.Clear();
+                dialog.Close.Clear();
+            });
+        });
+
+        dialog.Actions(new List<Control> { rollbackBtn, closeBtn, applyBtn, checkBtn });
+        dialog.Show(app);
+    }
+}
+
+class AccountSilentUpdateWorker {
+    App app;
+    string appTitle;
+    string currentVersion;
+    string channel;
+    string feedUrl;
+    long taskHandle;
+
+    public AccountSilentUpdateWorker(App app, string appTitle, string currentVersion, string channel, string feedUrl) {
+        this.app = app;
+        this.appTitle = appTitle;
+        this.currentVersion = currentVersion;
+        this.channel = channel;
+        this.feedUrl = feedUrl;
+        this.taskHandle = 0L;
+    }
+
+    public void AttachTask(long handle) {
+        this.taskHandle = handle;
+    }
+
+    public async void RunAsync() {
+        SuiteUpdateCheckResult res = await SuiteUpdateService.CheckForUpdatesAsync(
+            this.feedUrl, this.currentVersion, this.channel, SuiteUpdateService.ExeDir(), false);
+        if (res != null && res.ok && res.hasUpdate) {
+            string ver = res.remoteVersion;
+            string title = this.appTitle;
+            this.app.Post(() => {
+                Message.Info(this.app, title + " 发现新版本 v" + ver + "，可在「更新」面板查看并升级");
+                this.app.RequestRedraw();
+            });
+        }
+    }
+}
+
+class AccountUpdateModalWorker {
+    App app;
+    Modal dialog;
+    Button checkBtn;
+    Button applyBtn;
+    Button rollbackBtn;
+    Label statusLbl;
+    TextArea notesArea;
+    string feedOrSource;
+    string currentVersion;
+    string channel;
+    string exeDir;
+    string localDataDir;
+    bool requireSigned;
+    long taskHandle;
+
+    public AccountUpdateModalWorker(App app, Modal dialog, Button checkBtn, Button applyBtn, Button rollbackBtn,
+        Label statusLbl, TextArea notesArea, string feedOrSource, string currentVersion, string channel,
+        string exeDir, string localDataDir, bool requireSigned) {
+        this.app = app;
+        this.dialog = dialog;
+        this.checkBtn = checkBtn;
+        this.applyBtn = applyBtn;
+        this.rollbackBtn = rollbackBtn;
+        this.statusLbl = statusLbl;
+        this.notesArea = notesArea;
+        this.feedOrSource = feedOrSource;
+        this.currentVersion = currentVersion;
+        this.channel = channel;
+        this.exeDir = exeDir;
+        this.localDataDir = localDataDir;
+        this.requireSigned = requireSigned;
+        this.taskHandle = 0L;
+    }
+
+    public void AttachTask(long handle) {
+        this.taskHandle = handle;
+    }
+
+    public async void RunCheckAsync(Action<SuiteUpdateCheckResult> onDone) {
+        SuiteUpdateCheckResult res = await SuiteUpdateService.CheckForUpdatesAsync(
+            this.feedOrSource, this.currentVersion, this.channel, this.exeDir, false);
+        this.app.Post(() => {
+            if (onDone != null) { onDone(res); }
+            if (!this.dialog.IsOpen()) { return; }
+            this.checkBtn.Disabled.Set(false);
+            if (res == null || !res.ok) {
+                string err = (res != null && res.errorMessage != "") ? res.errorMessage : "检查更新失败";
+                this.statusLbl.Text.Set(err);
+                this.applyBtn.Disabled.Set(true);
+                this.app.RequestRedraw();
+                return;
+            }
+            string sigTag = res.signatureVerified ? "RSA 签名已验证" : "未验签（需配置发布公钥后方可自动安装）";
+            if (res.filteredByChannel) {
+                this.statusLbl.Text.Set("已是当前渠道最新版本（远端 v" + res.remoteVersion + " 属于预发布渠道，已被 " + res.channel + " 过滤）");
+                this.applyBtn.Disabled.Set(true);
+            } else if (!res.hasUpdate) {
+                this.statusLbl.Text.Set("当前已是最新版本（v" + this.currentVersion + " · " + sigTag + "）");
+                this.applyBtn.Disabled.Set(true);
+            } else {
+                this.statusLbl.Text.Set("发现新版本 v" + res.remoteVersion + "（" + sigTag + "）");
+                this.applyBtn.Disabled.Set(!res.signatureVerified);
+                this.applyBtn.ClassName = res.signatureVerified ? "primary small" : "secondary small";
+            }
+            string detail = "远端版本: v" + res.remoteVersion
+                + (res.releaseDate != "" ? ("  (" + res.releaseDate + ")") : "")
+                + "\n包大小: " + Convert.ToString(res.packageSize) + " 字节"
+                + "\n签名状态: " + sigTag
+                + "\n清单来源: " + res.manifestSource
+                + "\n\n--- 更新说明 ---\n"
+                + (res.changelog != "" ? res.changelog : "（无附加更新说明）");
+            this.notesArea.SetText(detail);
+            this.app.RequestRedraw();
+        });
+    }
+
+    public async void RunApplyAsync(UpdateManifest manifest, Action onDone) {
+        SuiteUpdateApplyResult res = await SuiteUpdateService.DownloadAndApplyAsync(
+            manifest, this.feedOrSource, this.currentVersion, this.exeDir, this.localDataDir);
+        bool hasRb = SuiteUpdateService.HasRollbackSnapshot(this.localDataDir);
+        this.app.Post(() => {
+            if (onDone != null) { onDone(); }
+            if (!this.dialog.IsOpen()) { return; }
+            this.checkBtn.Disabled.Set(false);
+            this.rollbackBtn.Disabled.Set(!hasRb);
+            this.statusLbl.Text.Set(res.message);
+            if (res.ok) {
+                this.applyBtn.Disabled.Set(true);
+                Message.Success(this.app, res.message);
+            } else {
+                this.applyBtn.Disabled.Set(false);
+                Message.Warning(this.app, res.message);
+            }
+            this.app.RequestRedraw();
+        });
+    }
+}

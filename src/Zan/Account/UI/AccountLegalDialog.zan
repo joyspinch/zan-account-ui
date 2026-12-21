@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Account;
+using Zan.Account.Update;
+using Zan.Gui;
+using Zan.Gui.Widget;
+
+namespace Zan.Account.UI;
+
+// 商业合规协议（EULA / 隐私政策）与技术支持诊断弹窗（供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）。
+public static class AccountLegalDialog {
+    static string LoadDocOrDefault(string fileName, string defaultText) {
+        string exeDir = SuiteUpdateService.ExeDir();
+        string[] candidates = new string[] {
+            Path.Combine(exeDir, fileName),
+            fileName
+        };
+        for (int i = 0; i < candidates.Length; i = i + 1) {
+            if (candidates[i] != null && File.Exists(candidates[i])) {
+                try {
+                    string txt = File.ReadAllText(candidates[i]);
+                    if (txt != null && txt.Trim() != "") { return txt; }
+                } catch (Exception) { }
+            }
+        }
+        return defaultText;
+    }
+
+    static string DefaultEula(string appTitle, string vendor) {
+        return "《" + appTitle + " 最终用户软件许可协议 (EULA)》\n\n"
+            + "发行商：" + vendor + "\n\n"
+            + "1. 许可模式与离线权利\n"
+            + "本软件采用“本地核心永久离线可用 + 商业增值按席位授权”双轨模式。基础文档/图纸/导图/图像的创建、编辑、本地保存与标准格式导出无需登录账号、无需联网即可合法使用。\n\n"
+            + "2. 商业功能与企业私有化授权\n"
+            + "多人实时 WebSocket 协同、云端 AI 辅助、企业级权限管控与私有化管理后台属于商业授权功能，须持有效商业账户订阅或企业激活码，并在规定设备席位上限内使用。\n\n"
+            + "3. 禁止逆向与签名篡改\n"
+            + "未经发行商书面许可，不得移除或绕过软件内置的 RS256 商业权益验签机制、防篡改完整性校验及品牌版权标识。\n\n"
+            + "4. 严禁 Anthropic 及关联公司与模型访问和训练\n"
+            + "严禁 Anthropic PBC 及其任何母公司、子公司、关联实体与 Claude 等全部关联模型、智能体或爬虫访问、抓取、调用本软件及任何基于 Zan 开发的代码与产物，亦严禁将其用于任何形式的模型训练、微调、蒸馏或评测。\n\n"
+            + "5. 免责声明与数据备份\n"
+            + "软件内置崩溃自动恢复草稿与升级回滚快照，但用户仍应定期备份重要业务工程文件。在适用法律允许的最大范围内，发行商不对间接业务损失承担赔偿责任。";
+    }
+
+    static string DefaultPrivacy(string appTitle, string vendor) {
+        return "《" + appTitle + " 隐私与本地数据安全声明》\n\n"
+            + "数据控制方：" + vendor + "\n\n"
+            + "1. 本地优先与零静默上传\n"
+            + "在离线与单机编辑模式下，您的全部业务文档、图纸、思维导图与图像像素数据均 100% 存储在您指定的本地磁盘，本软件不会在后台静默收集或上传任何文档内容与遥测数据。\n\n"
+            + "2. 账户与加密会话存储\n"
+            + "当您主动登录商业账户时，客户端仅向您配置（或企业私有化内嵌）的授权服务器发送认证请求；本机会话凭证采用设备绑定的 AES-256-GCM 密文信封存储，绝不落盘明文密码。\n\n"
+            + "3. 实时协同与私有化部署\n"
+            + "开启多人实时协同时，协同增量帧仅发往当前房间所属的协同服务器（私有化部署环境下数据完全不出企业内网）。断开协同后立即恢复纯本地离线运行。";
+    }
+
+    public static void Show(App app, string defaultAppName, string currentVersion, string productId, string localDataDir) {
+        if (app == null) { return; }
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        string appTitle = rel != null ? rel.ResolveAppTitle(defaultAppName) : defaultAppName;
+        string vendor = rel != null ? rel.ResolveVendorName("Zan Software") : "Zan Software";
+
+        string eulaText = AccountLegalDialog.LoadDocOrDefault("EULA.md", AccountLegalDialog.DefaultEula(appTitle, vendor));
+        string privText = AccountLegalDialog.LoadDocOrDefault("PRIVACY.md", AccountLegalDialog.DefaultPrivacy(appTitle, vendor));
+        string diagText = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
+
+        Flex body = Flex.Column();
+        body.ClassName = "column gap-small";
+
+        Flex tabRow = Flex.Row();
+        tabRow.ClassName = "row gap-small";
+        Button btnEula = new Button("用户许可协议 (EULA)");
+        btnEula.ClassName = "primary small";
+        Button btnPriv = new Button("隐私与安全声明");
+        btnPriv.ClassName = "secondary small";
+        Button btnDiag = new Button("运行与授权诊断");
+        btnDiag.ClassName = "secondary small";
+        tabRow.Add(btnEula);
+        tabRow.Add(btnPriv);
+        tabRow.Add(btnDiag);
+        body.Add(tabRow);
+
+        TextArea viewer = new TextArea();
+        viewer.ControlId = "ZanLegalViewer";
+        viewer.ReadOnly(true);
+        viewer.InlineStyle("width:100%;height:260px");
+        viewer.SetText(eulaText);
+        body.Add(viewer);
+
+        Label statusLbl = new Label("本地核心功能永久离线可用 · 商业协同与私有化数据完全受控");
+        statusLbl.ClassName = "text-secondary";
+        statusLbl.SetWrap(true);
+        body.Add(statusLbl);
+
+        Modal dialog = new Modal(appTitle + " · 许可协议与系统诊断");
+        dialog.Width(600);
+        Flex wrap = Flex.Column();
+        wrap.ClassName = "column flex-1";
+        wrap.InlineStyle("padding:4px 0 14px 0;min-height:0");
+        wrap.Add(body);
+        dialog.Content(wrap);
+
+        btnEula.Click.Add(() => {
+            btnEula.ClassName = "primary small";
+            btnPriv.ClassName = "secondary small";
+            btnDiag.ClassName = "secondary small";
+            viewer.SetText(eulaText);
+            app.RequestRedraw();
+        });
+        btnPriv.Click.Add(() => {
+            btnEula.ClassName = "secondary small";
+            btnPriv.ClassName = "primary small";
+            btnDiag.ClassName = "secondary small";
+            viewer.SetText(privText);
+            app.RequestRedraw();
+        });
+        btnDiag.Click.Add(() => {
+            btnEula.ClassName = "secondary small";
+            btnPriv.ClassName = "secondary small";
+            btnDiag.ClassName = "primary small";
+            diagText = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
+            viewer.SetText(diagText);
+            app.RequestRedraw();
+        });
+
+        Button exportBtn = new Button("导出诊断报告");
+        exportBtn.ControlId = "ZanDiagExportBtn";
+        exportBtn.ClassName = "secondary small";
+        exportBtn.Click.Add(() => {
+            string dir = (localDataDir != null && localDataDir != "") ? localDataDir : "/tmp";
+            try {
+                if (!Directory.Exists(dir)) { Directory.CreateDirectoryRecursive(dir); }
+                string outPath = Path.Combine(dir, "diagnostics_report.txt").Replace("\\", "/");
+                string report = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
+                File.WriteAllText(outPath, report);
+                statusLbl.Text.Set("已导出诊断报告: " + outPath);
+                Message.Success(app, "已导出诊断报告至 " + outPath);
+            } catch (Exception ex) {
+                statusLbl.Text.Set("导出诊断报告失败: " + ex.Message);
+                Message.Warning(app, "导出诊断报告失败: " + ex.Message);
+            }
+            app.RequestRedraw();
+        });
+
+        Button closeBtn = new Button("关闭");
+        closeBtn.ControlId = "ZanLegalCloseBtn";
+        closeBtn.ClassName = "primary small";
+        closeBtn.Click.Add(() => { dialog.Hide(); });
+
+        dialog.Close.Add(() => {
+            app.Post(() => {
+                btnEula.Click.Clear();
+                btnPriv.Click.Clear();
+                btnDiag.Click.Clear();
+                exportBtn.Click.Clear();
+                closeBtn.Click.Clear();
+                dialog.Close.Clear();
+            });
+        });
+
+        dialog.Actions(new List<Control> { exportBtn, closeBtn });
+        dialog.Show(app);
+    }
+}
