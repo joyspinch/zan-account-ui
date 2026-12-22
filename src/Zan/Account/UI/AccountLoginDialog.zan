@@ -14,11 +14,11 @@ namespace Zan.Account.UI;
 //     本机全家桶共享登录态、RS256 验签状态展示、一键服务端实时校验商业权益及安全退出；
 //   - 全部网络请求在后台 Task.Spawn 执行，经 app.Post 回主线程刷新 UI 与 Toast 反馈，零 UI 阻塞。
 public static class AccountLoginDialog {
-    static string FormatSessionStatus(AccountSession sess, string pid, long nowUnix) {
+    static string FormatSessionStatus(AccountSession? sess, string pid, long nowUnix) {
         if (sess == null || !sess.IsAuthenticated()) {
             return "未登录（社区版）· 核心编辑与本地保存功能 100% 离线免费可用；登录账户即可启用实时协同与商业功能";
         }
-        RsaKey pub = AccountEntitlementToken.LoadConfiguredPublicKey();
+        RsaKey? pub = AccountEntitlementToken.LoadConfiguredPublicKey();
         string sigBadge = "";
         if (pub != null) {
             string err = "";
@@ -34,7 +34,7 @@ public static class AccountLoginDialog {
     }
 
     public static void Show(App app, string brandTitle, string appId, string defaultServerUrl,
-        string localDataDir, AccountSession currentSession, AccountSessionCallback onChanged) {
+        string localDataDir, AccountSession? currentSession, AccountSessionCallback? onChanged) {
         if (app == null) { return; }
         AccountReleaseConfig relCfg = AccountReleaseConfig.Current();
         string resolvedApp = relCfg != null ? relCfg.ResolveAppTitle(brandTitle) : brandTitle;
@@ -43,7 +43,7 @@ public static class AccountLoginDialog {
         string pid = appId == null ? "" : appId.Trim().ToLower();
         long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
         bool serverLocked = relCfg != null && relCfg.IsServerLocked();
-        AccountSession activeSess = currentSession;
+        AccountSession? activeSess = currentSession;
 
         Flex body = Flex.Column();
         body.ClassName = "column gap-small";
@@ -179,7 +179,7 @@ public static class AccountLoginDialog {
             app.RequestRedraw();
 
             AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, srv, usr, pwd, mfa, actCode, localDataDir, share, (AccountSession updated) => {
+                passIn, codeIn, statusLbl, feedback, pid, srv, usr, pwd, mfa, actCode, localDataDir, share, (AccountSession? updated) => {
                     activeSess = updated;
                     if (onChanged != null) { onChanged(updated); }
                 });
@@ -191,7 +191,8 @@ public static class AccountLoginDialog {
 
         redeemBtn.Click.Add(() => {
             if (busy) { return; }
-            if (activeSess == null || !activeSess.IsAuthenticated()) {
+            AccountSession? curSess = activeSess;
+            if (curSess == null || !curSess.IsAuthenticated()) {
                 feedback.Text.Set("请先登录账户，或填好账号密码与激活码后直接点击「登录」一步完成兑换");
                 app.RequestRedraw();
                 return;
@@ -210,29 +211,31 @@ public static class AccountLoginDialog {
             app.RequestRedraw();
 
             AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, activeSess.serverUrl, activeSess.username, "", "", actCode,
-                localDataDir, shareSuite.IsChecked(), (AccountSession updated) => {
+                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", actCode,
+                localDataDir, shareSuite.IsChecked(), (AccountSession? updated) => {
                     if (updated != null) { activeSess = updated; }
                     if (onChanged != null) { onChanged(activeSess); }
                 });
-            worker.AttachTask(Task.Spawn(worker.RunRedeemAsync(activeSess, () => { busy = false; })));
+            worker.AttachTask(Task.Spawn(worker.RunRedeemAsync(curSess, () => { busy = false; })));
         });
 
         verifyBtn.Click.Add(() => {
-            if (busy || activeSess == null || !activeSess.IsAuthenticated()) { return; }
+            AccountSession? curSess = activeSess;
+            if (busy || curSess == null || !curSess.IsAuthenticated()) { return; }
             busy = true;
             verifyBtn.Disabled.Set(true);
             feedback.Text.Set("正在向服务端实时校验商业权益与席位...");
             app.RequestRedraw();
 
             AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, activeSess.serverUrl, activeSess.username, "", "", "",
+                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", "",
                 localDataDir, shareSuite.IsChecked(), onChanged);
-            worker.AttachTask(Task.Spawn(worker.RunVerifyAsync(activeSess, () => { busy = false; })));
+            worker.AttachTask(Task.Spawn(worker.RunVerifyAsync(curSess, () => { busy = false; })));
         });
 
         logoutBtn.Click.Add(() => {
-            if (busy || activeSess == null || !activeSess.IsAuthenticated()) { return; }
+            AccountSession? curSess = activeSess;
+            if (busy || curSess == null || !curSess.IsAuthenticated()) { return; }
             busy = true;
             logoutBtn.Disabled.Set(true);
             verifyBtn.Disabled.Set(true);
@@ -240,12 +243,12 @@ public static class AccountLoginDialog {
             feedback.Text.Set("正在安全退出...");
             app.RequestRedraw();
             AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, activeSess.serverUrl, activeSess.username, "", "", "",
-                localDataDir, true, (AccountSession updated) => {
+                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", "",
+                localDataDir, true, (AccountSession? updated) => {
                     activeSess = null;
                     if (onChanged != null) { onChanged(null); }
                 });
-            worker.AttachTask(Task.Spawn(worker.RunLogoutAsync(activeSess, () => { busy = false; })));
+            worker.AttachTask(Task.Spawn(worker.RunLogoutAsync(curSess, () => { busy = false; })));
         });
 
         closeBtn.Click.Add(() => { dialog.Hide(); });
@@ -286,12 +289,12 @@ class AccountLoginWorker {
     string activationCode;
     string localDataDir;
     bool shareSuite;
-    AccountSessionCallback onChanged;
+    AccountSessionCallback? onChanged;
     long taskHandle;
 
     public AccountLoginWorker(App app, Modal dialog, Button loginBtn, Button verifyBtn, Button logoutBtn, Button redeemBtn,
         Input passIn, Input codeIn, Label statusLbl, Label feedback, string appId, string serverUrl, string user,
-        string pass, string mfa, string activationCode, string localDataDir, bool shareSuite, AccountSessionCallback onChanged) {
+        string pass, string mfa, string activationCode, string localDataDir, bool shareSuite, AccountSessionCallback? onChanged) {
         this.app = app;
         this.dialog = dialog;
         this.loginBtn = loginBtn;
@@ -330,12 +333,14 @@ class AccountLoginWorker {
     public async void RunLoginAsync(Action onDone) {
         AccountClient cli = new AccountClient(this.serverUrl, this.appId, AccountLoginWorker.StableDeviceId());
         AccountLoginResult res = await cli.LoginAsync(this.user, this.pass, this.mfa);
-        if (res != null && res.ok && res.session != null) {
-            AccountLoginResult _me = await cli.FetchMeAsync(res.session);
+        AccountSession? loggedSess = res != null ? res.session : null;
+        if (res != null && res.ok && loggedSess != null) {
+            AccountSession finalSess = loggedSess;
+            AccountLoginResult _me = await cli.FetchMeAsync(finalSess);
             string redeemNote = "";
             bool redeemFailed = false;
             if (this.activationCode != "") {
-                AccountRedeemResult rr = await cli.RedeemActivationCodeAsync(res.session, this.activationCode, this.appId);
+                AccountRedeemResult rr = await cli.RedeemActivationCodeAsync(finalSess, this.activationCode, this.appId);
                 if (rr != null && rr.ok) {
                     redeemNote = rr.message;
                 } else {
@@ -344,14 +349,14 @@ class AccountLoginWorker {
                 }
             }
             string saveErr = "";
-            AccountSessionStore.Save(res.session, this.localDataDir, this.shareSuite, out saveErr);
-            AccountSession finalSess = res.session;
+            AccountSessionStore.Save(finalSess, this.localDataDir, this.shareSuite, out saveErr);
             long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+            AccountSessionCallback? cb = this.onChanged;
             this.app.Post(() => {
                 if (onDone != null) { onDone(); }
                 this.passIn.SetText("");
-                if (this.onChanged != null) {
-                    this.onChanged(finalSess);
+                if (cb != null) {
+                    cb(finalSess);
                 }
                 if (redeemFailed) {
                     if (this.dialog.IsOpen()) {
@@ -403,6 +408,7 @@ class AccountLoginWorker {
         string note = (rr != null && rr.message != null && rr.message != "")
             ? rr.message
             : (ok ? "激活码兑换成功" : "激活码兑换失败");
+        AccountSessionCallback? cb1 = this.onChanged;
         this.app.Post(() => {
             if (onDone != null) { onDone(); }
             if (this.dialog.IsOpen()) {
@@ -418,8 +424,8 @@ class AccountLoginWorker {
                 } else {
                     Message.Warning(this.app, note);
                 }
-                if (ok && this.onChanged != null && current != null) {
-                    this.onChanged(current);
+                if (ok && cb1 != null && current != null) {
+                    cb1(current);
                 }
                 this.app.RequestRedraw();
             }
@@ -437,6 +443,7 @@ class AccountLoginWorker {
         string summary = ok
             ? ("服务端校验通过（" + vr.edition.ToUpper() + " · " + vr.reason + "）")
             : ("服务端校验未通过：" + (vr != null ? vr.reason : "校验失败"));
+        AccountSessionCallback? cb2 = this.onChanged;
         this.app.Post(() => {
             if (onDone != null) { onDone(); }
             if (this.dialog.IsOpen()) {
@@ -448,8 +455,8 @@ class AccountLoginWorker {
                 }
                 if (ok) { Message.Success(this.app, summary); }
                 else { Message.Warning(this.app, summary); }
-                if (this.onChanged != null && current != null) {
-                    this.onChanged(current);
+                if (cb2 != null && current != null) {
+                    cb2(current);
                 }
                 this.app.RequestRedraw();
             }
@@ -462,10 +469,11 @@ class AccountLoginWorker {
             AccountLoginResult _r = await cli.LogoutAsync(current);
         }
         AccountSessionStore.Clear(this.localDataDir, true);
+        AccountSessionCallback? cb3 = this.onChanged;
         this.app.Post(() => {
             if (onDone != null) { onDone(); }
-            if (this.onChanged != null) {
-                this.onChanged(null);
+            if (cb3 != null) {
+                cb3(null);
             }
             Message.Info(this.app, "已安全退出商业账户（本地核心功能继续离线可用）");
             if (this.dialog.IsOpen()) {
@@ -477,4 +485,4 @@ class AccountLoginWorker {
 }
 
 // 账户登录、刷新或退出后通知宿主应用的统一回调委托。
-public delegate void AccountSessionCallback(AccountSession session);
+public delegate void AccountSessionCallback(AccountSession? session);

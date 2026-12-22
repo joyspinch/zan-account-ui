@@ -106,7 +106,7 @@ public static class AccountUpdateDialog {
         closeBtn.ClassName = "secondary small";
 
         bool busy = false;
-        SuiteUpdateCheckResult latestCheck = null;
+        SuiteUpdateCheckResult? latestCheck = null;
 
         checkBtn.Click.Add(() => {
             if (busy) { return; }
@@ -134,18 +134,20 @@ public static class AccountUpdateDialog {
         });
 
         applyBtn.Click.Add(() => {
-            if (busy || latestCheck == null || !latestCheck.hasUpdate || latestCheck.manifest == null) { return; }
+            SuiteUpdateCheckResult? curCheck = latestCheck;
+            UpdateManifest? curManifest = curCheck != null ? curCheck.manifest : null;
+            if (busy || curCheck == null || !curCheck.hasUpdate || curManifest == null) { return; }
             busy = true;
             checkBtn.Disabled.Set(true);
             applyBtn.Disabled.Set(true);
             rollbackBtn.Disabled.Set(true);
-            statusLbl.Text.Set("正在下载 v" + latestCheck.remoteVersion + " 并执行 SHA-256 原子校验与备份...");
+            statusLbl.Text.Set("正在下载 v" + curCheck.remoteVersion + " 并执行 SHA-256 原子校验与备份...");
             app.RequestRedraw();
 
             AccountUpdateModalWorker worker = new AccountUpdateModalWorker(
                 app, dialog, checkBtn, applyBtn, rollbackBtn, statusLbl, notesArea,
-                latestCheck.manifestSource, curVer, latestCheck.channel, exeDir, localDataDir, true);
-            worker.AttachTask(Task.Spawn(worker.RunApplyAsync(latestCheck.manifest, () => {
+                curCheck.manifestSource, curVer, curCheck.channel, exeDir, localDataDir, true);
+            worker.AttachTask(Task.Spawn(worker.RunApplyAsync(curManifest, () => {
                 busy = false;
             })));
         });

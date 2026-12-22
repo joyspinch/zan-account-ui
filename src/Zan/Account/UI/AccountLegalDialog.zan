@@ -14,6 +14,7 @@ public static class AccountLegalDialog {
         string exeDir = SuiteUpdateService.ExeDir();
         string[] candidates = new string[] {
             Path.Combine(exeDir, fileName),
+            Path.Combine(exeDir, "../Resources/" + fileName),
             fileName
         };
         for (int i = 0; i < candidates.Length; i = i + 1) {

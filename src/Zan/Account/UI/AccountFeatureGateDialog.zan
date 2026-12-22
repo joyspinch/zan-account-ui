@@ -37,9 +37,9 @@ public static class AccountFeatureGateDialog {
             if (envSrv != null) { defSrv = envSrv.Trim(); }
         }
 
-        AccountSession cur = AccountSessionStore.Load(localDataDir);
+        AccountSession? cur = AccountSessionStore.Load(localDataDir);
         if (cur == null || !cur.IsAuthenticated()) {
-            AccountLoginDialog.Show(app, brand + " · " + fname, pid, defSrv, localDataDir, null, (AccountSession loggedIn) => {
+            AccountLoginDialog.Show(app, brand + " · " + fname, pid, defSrv, localDataDir, null, (AccountSession? loggedIn) => {
                 if (loggedIn == null || !loggedIn.IsAuthenticated()) { return; }
                 AccountFeatureGateWorker postWorker = new AccountFeatureGateWorker(
                     app, brand, pid, featureKey, fname, defSrv, localDataDir, loggedIn, requireOnline, onAllowed);
@@ -92,8 +92,8 @@ public static class AccountFeatureGateDialog {
 
         loginBtn.Click.Add(() => {
             dialog.Hide();
-            AccountSession cur = AccountSessionStore.Load(localDataDir);
-            AccountLoginDialog.Show(app, brand, pid, defaultServerUrl, localDataDir, cur, (AccountSession updated) => {
+            AccountSession? cur = AccountSessionStore.Load(localDataDir);
+            AccountLoginDialog.Show(app, brand, pid, defaultServerUrl, localDataDir, cur, (AccountSession? updated) => {
                 if (updated != null && updated.IsAuthenticated()) {
                     AccountFeatureGateWorker retryWorker = new AccountFeatureGateWorker(
                         app, brand, pid, featureKey, featureName, defaultServerUrl, localDataDir, updated, requireOnline, onAllowed);
