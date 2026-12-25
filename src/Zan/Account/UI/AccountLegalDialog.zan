@@ -22,7 +22,7 @@ public static class AccountLegalDialog {
                 try {
                     string txt = File.ReadAllText(candidates[i]);
                     if (txt != null && txt.Trim() != "") { return txt; }
-                } catch (Exception) { }
+                } catch (Exception catchEx) { Console.ErrorWriteLine("[AccountLegalDialog] " + catchEx.Message); }
             }
         }
         return defaultText;
