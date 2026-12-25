@@ -127,7 +127,7 @@ public static class AccountLegalDialog {
         exportBtn.ControlId = "ZanDiagExportBtn";
         exportBtn.ClassName = "secondary small";
         exportBtn.Click.Add(() => {
-            string dir = (localDataDir != null && localDataDir != "") ? localDataDir : "/tmp";
+            string dir = (localDataDir != null && localDataDir != "") ? localDataDir : Path.GetTempPath();
             try {
                 if (!Directory.Exists(dir)) { Directory.CreateDirectoryRecursive(dir); }
                 string outPath = Path.Combine(dir, "diagnostics_report.txt").Replace("\\", "/");
