@@ -4,13 +4,14 @@ using System.IO;
 using Zan.Account;
 using Zan.Account.Update;
 using Zan.Gui;
-using Zan.Gui.Widget;
+using Zan.Gui.Core;
+using Zan.Gui.Overlay;
 
 namespace Zan.Account.UI;
 
-// 商业合规协议（EULA / 隐私政策）与技术支持诊断弹窗（供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）。
+// 商业合规协议（EULA / 隐私政策）与技术支持诊断弹窗（Zan.Gui 2.0，供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）。
 public static class AccountLegalDialog {
-    static string LoadDocOrDefault(string fileName, string defaultText) {
+    internal static string LoadDocOrDefault(string fileName, string defaultText) {
         string exeDir = SuiteUpdateService.ExeDir();
         string[] candidates = new string[] {
             Path.Combine(exeDir, fileName),
@@ -28,7 +29,7 @@ public static class AccountLegalDialog {
         return defaultText;
     }
 
-    static string DefaultEula(string appTitle, string vendor) {
+    internal static string DefaultEula(string appTitle, string vendor) {
         return "《" + appTitle + " 最终用户软件许可协议 (EULA)》\n\n"
             + "发行商：" + vendor + "\n\n"
             + "1. 许可模式与离线权利\n"
@@ -43,7 +44,7 @@ public static class AccountLegalDialog {
             + "软件内置崩溃自动恢复草稿与升级回滚快照，但用户仍应定期备份重要业务工程文件。在适用法律允许的最大范围内，发行商不对间接业务损失承担赔偿责任。";
     }
 
-    static string DefaultPrivacy(string appTitle, string vendor) {
+    internal static string DefaultPrivacy(string appTitle, string vendor) {
         return "《" + appTitle + " 隐私与本地数据安全声明》\n\n"
             + "数据控制方：" + vendor + "\n\n"
             + "1. 本地优先与零静默上传\n"
@@ -54,111 +55,148 @@ public static class AccountLegalDialog {
             + "开启多人实时协同时，协同增量帧仅发往当前房间所属的协同服务器（私有化部署环境下数据完全不出企业内网）。断开协同后立即恢复纯本地离线运行。";
     }
 
-    public static void Show(App app, string defaultAppName, string currentVersion, string productId, string localDataDir) {
-        if (app == null) { return; }
-        AccountReleaseConfig rel = AccountReleaseConfig.Current();
-        string appTitle = rel != null ? rel.ResolveAppTitle(defaultAppName) : defaultAppName;
+    public static void Show(Window host, string defaultAppName, string currentVersion, string productId, string localDataDir) {
+        if (host == null) { return; }
+        AccountLegalWindow dlg = new AccountLegalWindow(defaultAppName, currentVersion, productId, localDataDir);
+        host.Open(dlg);
+    }
+}
+
+internal class AccountLegalWindow : Window {
+    private string appTitle;
+    private string currentVersion;
+    private string productId;
+    private string localDataDir;
+    private string eulaText;
+    private string privText;
+    private string diagText;
+
+    private Node? viewerNode;
+    private Node? statusNode;
+    private Node? btnEula;
+    private Node? btnPriv;
+    private Node? btnDiag;
+
+    public AccountLegalWindow(string defaultAppName, string currentVersion, string productId, string localDataDir) {
+        AccountReleaseConfig? rel = AccountReleaseConfig.Current();
+        this.appTitle = rel != null ? rel.ResolveAppTitle(defaultAppName) : defaultAppName;
         string vendor = rel != null ? rel.ResolveVendorName("Zan Software") : "Zan Software";
+        this.currentVersion = currentVersion;
+        this.productId = productId;
+        this.localDataDir = localDataDir;
 
-        string eulaText = AccountLegalDialog.LoadDocOrDefault("EULA.md", AccountLegalDialog.DefaultEula(appTitle, vendor));
-        string privText = AccountLegalDialog.LoadDocOrDefault("PRIVACY.md", AccountLegalDialog.DefaultPrivacy(appTitle, vendor));
-        string diagText = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
+        this.eulaText = AccountLegalDialog.LoadDocOrDefault("EULA.md", AccountLegalDialog.DefaultEula(this.appTitle, vendor));
+        this.privText = AccountLegalDialog.LoadDocOrDefault("PRIVACY.md", AccountLegalDialog.DefaultPrivacy(this.appTitle, vendor));
+        this.diagText = SuiteUpdateService.BuildDiagnosticsReport(this.appTitle, currentVersion, productId, localDataDir);
 
-        Flex body = Flex.Column();
-        body.ClassName = "column gap-small";
+        this.Title = this.appTitle + " · 许可协议与系统诊断";
+        this.Width = 640;
+        this.Height = 460;
+        this.MinWidth = 520;
+        this.MinHeight = 380;
+    }
 
-        Flex tabRow = Flex.Row();
-        tabRow.ClassName = "row gap-small";
-        Button btnEula = new Button("用户许可协议 (EULA)");
-        btnEula.ClassName = "primary small";
-        Button btnPriv = new Button("隐私与安全声明");
-        btnPriv.ClassName = "secondary small";
-        Button btnDiag = new Button("运行与授权诊断");
-        btnDiag.ClassName = "secondary small";
-        tabRow.Add(btnEula);
-        tabRow.Add(btnPriv);
-        tabRow.Add(btnDiag);
-        body.Add(tabRow);
+    protected override void OnLoad() {
+        this.BuildUi();
+    }
 
-        TextArea viewer = new TextArea();
-        viewer.ControlId = "ZanLegalViewer";
-        viewer.ReadOnly(true);
-        viewer.InlineStyle("width:100%;height:260px");
-        viewer.SetText(eulaText);
-        body.Add(viewer);
+    private void SelectTab(int tabIdx) {
+        Node? e = this.btnEula;
+        Node? p = this.btnPriv;
+        Node? d = this.btnDiag;
+        Node? v = this.viewerNode;
+        if (e != null) { e.Kind = tabIdx == 0 ? NodeKind.PrimaryButton : NodeKind.Button; }
+        if (p != null) { p.Kind = tabIdx == 1 ? NodeKind.PrimaryButton : NodeKind.Button; }
+        if (d != null) { d.Kind = tabIdx == 2 ? NodeKind.PrimaryButton : NodeKind.Button; }
+        if (v != null) {
+            if (tabIdx == 0) { v.Text = this.eulaText; }
+            else if (tabIdx == 1) { v.Text = this.privText; }
+            else {
+                this.diagText = SuiteUpdateService.BuildDiagnosticsReport(this.appTitle, this.currentVersion, this.productId, this.localDataDir);
+                v.Text = this.diagText;
+            }
+            v.ScrollY = 0;
+        }
+    }
 
-        Label statusLbl = new Label("本地核心功能永久离线可用 · 商业协同与私有化数据完全受控");
-        statusLbl.ClassName = "text-secondary";
-        statusLbl.SetWrap(true);
-        body.Add(statusLbl);
+    private void BuildUi() {
+        Node root = new Node(NodeKind.Column);
+        root.Padding = 16;
+        root.Gap = 10;
 
-        Modal dialog = new Modal(appTitle + " · 许可协议与系统诊断");
-        dialog.Width(600);
-        Flex wrap = Flex.Column();
-        wrap.ClassName = "column flex-1";
-        wrap.InlineStyle("padding:4px 0 14px 0;min-height:0");
-        wrap.Add(body);
-        dialog.Content(wrap);
+        Node tabRow = new Node(NodeKind.Row);
+        tabRow.Gap = 8;
 
-        btnEula.Click.Add(() => {
-            btnEula.ClassName = "primary small";
-            btnPriv.ClassName = "secondary small";
-            btnDiag.ClassName = "secondary small";
-            viewer.SetText(eulaText);
-            app.RequestRedraw();
-        });
-        btnPriv.Click.Add(() => {
-            btnEula.ClassName = "secondary small";
-            btnPriv.ClassName = "primary small";
-            btnDiag.ClassName = "secondary small";
-            viewer.SetText(privText);
-            app.RequestRedraw();
-        });
-        btnDiag.Click.Add(() => {
-            btnEula.ClassName = "secondary small";
-            btnPriv.ClassName = "secondary small";
-            btnDiag.ClassName = "primary small";
-            diagText = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
-            viewer.SetText(diagText);
-            app.RequestRedraw();
-        });
+        Node bEula = new Node(NodeKind.PrimaryButton);
+        bEula.Text = "用户许可协议 (EULA)";
+        bEula.OnClick = () => { this.SelectTab(0); };
+        this.btnEula = bEula;
 
-        Button exportBtn = new Button("导出诊断报告");
-        exportBtn.ControlId = "ZanDiagExportBtn";
-        exportBtn.ClassName = "secondary small";
-        exportBtn.Click.Add(() => {
-            string dir = (localDataDir != null && localDataDir != "") ? localDataDir : Path.GetTempPath();
+        Node bPriv = new Node(NodeKind.Button);
+        bPriv.Text = "隐私与安全声明";
+        bPriv.OnClick = () => { this.SelectTab(1); };
+        this.btnPriv = bPriv;
+
+        Node bDiag = new Node(NodeKind.Button);
+        bDiag.Text = "运行与授权诊断";
+        bDiag.OnClick = () => { this.SelectTab(2); };
+        this.btnDiag = bDiag;
+
+        tabRow.Add(bEula);
+        tabRow.Add(bPriv);
+        tabRow.Add(bDiag);
+        root.Add(tabRow);
+
+        Node viewer = new Node(NodeKind.Textarea);
+        viewer.ReadOnly = true;
+        viewer.Flex = 1;
+        viewer.FixedHeight = 260;
+        viewer.Text = this.eulaText;
+        this.viewerNode = viewer;
+        root.Add(viewer);
+
+        Node status = new Node(NodeKind.Muted);
+        status.Text = "本地核心功能永久离线可用 · 商业协同与私有化数据完全受控";
+        this.statusNode = status;
+        root.Add(status);
+
+        Node actions = new Node(NodeKind.Row);
+        actions.Gap = 10;
+
+        Node exportBtn = new Node(NodeKind.Button);
+        exportBtn.Text = "导出诊断报告";
+        exportBtn.OnClick = () => {
+            string dir = (this.localDataDir != null && this.localDataDir != "") ? this.localDataDir : Path.GetTempPath();
             try {
                 if (!Directory.Exists(dir)) { Directory.CreateDirectoryRecursive(dir); }
                 string outPath = Path.Combine(dir, "diagnostics_report.txt").Replace("\\", "/");
-                string report = SuiteUpdateService.BuildDiagnosticsReport(appTitle, currentVersion, productId, localDataDir);
+                string report = SuiteUpdateService.BuildDiagnosticsReport(this.appTitle, this.currentVersion, this.productId, this.localDataDir);
                 File.WriteAllText(outPath, report);
-                statusLbl.Text.Set("已导出诊断报告: " + outPath);
-                Message.Success(app, "已导出诊断报告至 " + outPath);
+                Node? st = this.statusNode;
+                if (st != null) { st.Text = "已导出诊断报告: " + outPath; }
+                Layer.Toast(this, "已导出诊断报告至 " + outPath);
             } catch (Exception ex) {
-                statusLbl.Text.Set("导出诊断报告失败: " + ex.Message);
-                Message.Warning(app, "导出诊断报告失败: " + ex.Message);
+                Node? st = this.statusNode;
+                if (st != null) { st.Text = "导出诊断报告失败: " + ex.Message; }
+                Layer.Toast(this, "导出诊断报告失败: " + ex.Message);
             }
-            app.RequestRedraw();
-        });
+        };
 
-        Button closeBtn = new Button("关闭");
-        closeBtn.ControlId = "ZanLegalCloseBtn";
-        closeBtn.ClassName = "primary small";
-        closeBtn.Click.Add(() => { dialog.Hide(); });
+        Node closeBtn = new Node(NodeKind.PrimaryButton);
+        closeBtn.Text = "关闭";
+        closeBtn.OnClick = () => { this.Close(); };
 
-        dialog.Close.Add(() => {
-            app.Post(() => {
-                btnEula.Click.Clear();
-                btnPriv.Click.Clear();
-                btnDiag.Click.Clear();
-                exportBtn.Click.Clear();
-                closeBtn.Click.Clear();
-                dialog.Close.Clear();
-            });
-        });
+        actions.Add(exportBtn);
+        actions.Add(closeBtn);
+        root.Add(actions);
+        this.SetRoot(root);
+    }
 
-        dialog.Actions(new List<Control> { exportBtn, closeBtn });
-        dialog.Show(app);
+    protected override void OnClose() {
+        this.viewerNode = null;
+        this.statusNode = null;
+        this.btnEula = null;
+        this.btnPriv = null;
+        this.btnDiag = null;
     }
 }

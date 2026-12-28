@@ -3,18 +3,21 @@ using System.Collections.Generic;
 using System.Threading;
 using Zan.Account;
 using Zan.Gui;
-using Zan.Gui.Widget;
+using Zan.Gui.Core;
+using Zan.Gui.Overlay;
 using Zan.Security.Cryptography;
 
 namespace Zan.Account.UI;
 
-// 通用账户登录、商业激活码兑换与会话管理弹窗（纯 Zan.Gui 标准组件，零自绘）：
-//   - 供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用；
+// 账户登录、刷新或退出后通知宿主应用的统一回调委托。
+public delegate void AccountSessionCallback(AccountSession? session);
+
+// 通用账户登录、商业激活码兑换与会话管理弹窗（Zan.Gui 2.0 标准组件，供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）：
 //   - 支持账号密码登录、可选 6 位动态验证码（TOTP/MFA）、在线兑换商业激活码（POST /api/auth/entitlements/redeem）、
 //     本机全家桶共享登录态、RS256 验签状态展示、一键服务端实时校验商业权益及安全退出；
-//   - 全部网络请求在后台 Task.Spawn 执行，经 app.Post 回主线程刷新 UI 与 Toast 反馈，零 UI 阻塞。
+//   - 全部网络请求在后台 Task.Spawn 执行，经 Window.Dispatch 回主线程刷新 UI 与 Toast 反馈，零 UI 阻塞。
 public static class AccountLoginDialog {
-    static string FormatSessionStatus(AccountSession? sess, string pid, long nowUnix) {
+    internal static string FormatSessionStatus(AccountSession? sess, string pid, long nowUnix) {
         if (sess == null || !sess.IsAuthenticated()) {
             return "未登录（社区版）· 核心编辑与本地保存功能 100% 离线免费可用；登录账户即可启用实时协同与商业功能";
         }
@@ -33,278 +36,321 @@ public static class AccountLoginDialog {
         return "当前已登录：" + sess.SummaryLine(pid, nowUnix) + sigBadge;
     }
 
-    public static void Show(App app, string brandTitle, string appId, string defaultServerUrl,
+    public static void Show(Window host, string brandTitle, string appId, string defaultServerUrl,
         string localDataDir, AccountSession? currentSession, AccountSessionCallback? onChanged) {
-        if (app == null) { return; }
-        AccountReleaseConfig relCfg = AccountReleaseConfig.Current();
-        string resolvedApp = relCfg != null ? relCfg.ResolveAppTitle(brandTitle) : brandTitle;
-        string resolvedBrand = relCfg != null ? relCfg.ResolveBrandName("Zan") : "Zan";
-        string title = (resolvedApp != null && resolvedApp.Trim() != "") ? (resolvedApp.Trim() + " · 账户与商业授权") : (resolvedBrand + " 账户与商业授权");
-        string pid = appId == null ? "" : appId.Trim().ToLower();
-        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-        bool serverLocked = relCfg != null && relCfg.IsServerLocked();
-        AccountSession? activeSess = currentSession;
-
-        Flex body = Flex.Column();
-        body.ClassName = "column gap-small";
-
-        Label statusLbl = new Label(AccountLoginDialog.FormatSessionStatus(activeSess, pid, nowUnix));
-        statusLbl.SetWrap(true);
-        statusLbl.InlineStyle("width:100%;min-width:0");
-        body.Add(statusLbl);
-
-        FormGroup form = new FormGroup();
-        form.LabelPlacement("left");
-        form.LabelWidth(88);
-
-        string initServer = "";
-        if (serverLocked) {
-            initServer = relCfg.accountServerUrl.Trim();
-        } else if (activeSess != null && activeSess.serverUrl != null && activeSess.serverUrl != "") {
-            initServer = activeSess.serverUrl;
-        } else if (relCfg != null) {
-            initServer = relCfg.ResolveAccountServerUrl(defaultServerUrl);
-        } else {
-            initServer = defaultServerUrl == null ? "" : defaultServerUrl.Trim();
-        }
-
-        Input serverIn = new Input("https://account.example.com");
-        serverIn.ControlId = "ZanAccountServer";
-        serverIn.SetText(initServer);
-        if (!serverLocked) {
-            form.Add("认证服务", serverIn);
-        }
-
-        Input userIn = new Input("用户名 / 邮箱");
-        userIn.ControlId = "ZanAccountUser";
-        if (activeSess != null && activeSess.username != null && activeSess.username != "") {
-            userIn.SetText(activeSess.username);
-        }
-        form.Add("账户", userIn);
-
-        Input passIn = new Input("密码");
-        passIn.ControlId = "ZanAccountPass";
-        passIn.password = true;
-        form.Add("密码", passIn);
-
-        Input mfaIn = new Input("开启双因素时填写 6 位验证码（可选）");
-        mfaIn.ControlId = "ZanAccountMfa";
-        form.Add("验证码", mfaIn);
-
-        Flex redeemRow = Flex.Row();
-        redeemRow.ClassName = "row gap-small";
-        Input codeIn = new Input("商业激活码（如 ZAN-XXXX-XXXX-XXXX，可选）");
-        codeIn.ControlId = "ZanAccountRedeemCode";
-        codeIn.InlineStyle("flex:1;min-width:180px");
-        Button redeemBtn = new Button("兑换激活码");
-        redeemBtn.ControlId = "ZanAccountRedeemBtn";
-        redeemBtn.ClassName = "secondary small";
-        redeemBtn.InlineStyle("flex-shrink:0");
-        redeemBtn.Disabled.Set(activeSess == null || !activeSess.IsAuthenticated());
-        redeemRow.Add(codeIn);
-        redeemRow.Add(redeemBtn);
-        form.Add("授权兑换", redeemRow);
-
-        body.Add(form);
-
-        Checkbox shareSuite = new Checkbox("在本机 " + resolvedBrand + " 套件软件间共享加密登录态（AES-256-GCM）");
-        shareSuite.ControlId = "ZanAccountShareSuite";
-        shareSuite.SetChecked(true);
-        body.Add(shareSuite);
-
-        Label feedback = new Label("");
-        feedback.ControlId = "ZanAccountFeedback";
-        feedback.ClassName = "text-secondary";
-        feedback.SetWrap(true);
-        body.Add(feedback);
-
-        Modal dialog = new Modal(title);
-        dialog.Width(520);
-        Flex wrap = Flex.Column();
-        wrap.ClassName = "column flex-1";
-        wrap.InlineStyle("padding:4px 0 14px 0;min-height:0");
-        wrap.Add(body);
-        dialog.Content(wrap);
-
-        Button loginBtn = new Button((activeSess != null && activeSess.IsAuthenticated()) ? "切换 / 重新登录" : "登录");
-        loginBtn.ControlId = "ZanAccountLoginBtn";
-        loginBtn.ClassName = "primary small";
-
-        Button verifyBtn = new Button("校验商业权益");
-        verifyBtn.ControlId = "ZanAccountVerifyBtn";
-        verifyBtn.ClassName = "secondary small";
-        verifyBtn.Disabled.Set(activeSess == null || !activeSess.IsAuthenticated());
-
-        Button logoutBtn = new Button("退出登录");
-        logoutBtn.ControlId = "ZanAccountLogoutBtn";
-        logoutBtn.ClassName = "secondary small";
-        logoutBtn.Disabled.Set(activeSess == null || !activeSess.IsAuthenticated());
-
-        Button closeBtn = new Button("关闭");
-        closeBtn.ControlId = "ZanAccountCloseBtn";
-        closeBtn.ClassName = "secondary small";
-
-        bool busy = false;
-
-        Action triggerLogin = () => {
-            if (busy) { return; }
-            string rawSrv = serverLocked ? initServer : serverIn.GetText();
-            string rawUser = userIn.GetText();
-            string rawPass = passIn.GetText();
-            string rawMfa = mfaIn.GetText();
-            string rawCode = codeIn.GetText();
-            string srv = rawSrv == null ? "" : rawSrv.Trim();
-            string usr = rawUser == null ? "" : rawUser.Trim();
-            string pwd = rawPass == null ? "" : rawPass;
-            string mfa = rawMfa == null ? "" : rawMfa.Trim();
-            string actCode = rawCode == null ? "" : rawCode.Trim();
-            bool share = shareSuite.IsChecked();
-
-            if (srv == "" || usr == "" || pwd == "") {
-                feedback.Text.Set(serverLocked ? "请填写账户和密码" : "请填写认证服务地址、账户和密码");
-                app.RequestRedraw();
-                return;
-            }
-            string urlErr = "";
-            if (!AccountEndpointPolicy.IsAllowedAuthUrl(srv, out urlErr)) {
-                feedback.Text.Set(urlErr);
-                app.RequestRedraw();
-                return;
-            }
-            busy = true;
-            loginBtn.Disabled.Set(true);
-            verifyBtn.Disabled.Set(true);
-            redeemBtn.Disabled.Set(true);
-            feedback.Text.Set(actCode != "" ? "正在登录并兑换商业激活码..." : "正在登录并签发加密权益...");
-            app.RequestRedraw();
-
-            AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, srv, usr, pwd, mfa, actCode, localDataDir, share, (AccountSession? updated) => {
-                    activeSess = updated;
-                    if (onChanged != null) { onChanged(updated); }
-                });
-            worker.AttachTask(Task.Spawn(worker.RunLoginAsync(() => { busy = false; })));
-        };
-
-        loginBtn.Click.Add(triggerLogin);
-        passIn.Submit.Add(triggerLogin);
-
-        redeemBtn.Click.Add(() => {
-            if (busy) { return; }
-            AccountSession? curSess = activeSess;
-            if (curSess == null || !curSess.IsAuthenticated()) {
-                feedback.Text.Set("请先登录账户，或填好账号密码与激活码后直接点击「登录」一步完成兑换");
-                app.RequestRedraw();
-                return;
-            }
-            string rawCode = codeIn.GetText();
-            string actCode = rawCode == null ? "" : rawCode.Trim();
-            if (actCode == "") {
-                feedback.Text.Set("请输入商业激活码（如 ZAN-PRO-2026-SUITE）");
-                app.RequestRedraw();
-                return;
-            }
-            busy = true;
-            redeemBtn.Disabled.Set(true);
-            verifyBtn.Disabled.Set(true);
-            feedback.Text.Set("正在向授权中心兑换激活码...");
-            app.RequestRedraw();
-
-            AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", actCode,
-                localDataDir, shareSuite.IsChecked(), (AccountSession? updated) => {
-                    if (updated != null) { activeSess = updated; }
-                    if (onChanged != null) { onChanged(activeSess); }
-                });
-            worker.AttachTask(Task.Spawn(worker.RunRedeemAsync(curSess, () => { busy = false; })));
-        });
-
-        verifyBtn.Click.Add(() => {
-            AccountSession? curSess = activeSess;
-            if (busy || curSess == null || !curSess.IsAuthenticated()) { return; }
-            busy = true;
-            verifyBtn.Disabled.Set(true);
-            feedback.Text.Set("正在向服务端实时校验商业权益与席位...");
-            app.RequestRedraw();
-
-            AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", "",
-                localDataDir, shareSuite.IsChecked(), onChanged);
-            worker.AttachTask(Task.Spawn(worker.RunVerifyAsync(curSess, () => { busy = false; })));
-        });
-
-        logoutBtn.Click.Add(() => {
-            AccountSession? curSess = activeSess;
-            if (busy || curSess == null || !curSess.IsAuthenticated()) { return; }
-            busy = true;
-            logoutBtn.Disabled.Set(true);
-            verifyBtn.Disabled.Set(true);
-            redeemBtn.Disabled.Set(true);
-            feedback.Text.Set("正在安全退出...");
-            app.RequestRedraw();
-            AccountLoginWorker worker = new AccountLoginWorker(app, dialog, loginBtn, verifyBtn, logoutBtn, redeemBtn,
-                passIn, codeIn, statusLbl, feedback, pid, curSess.serverUrl, curSess.username, "", "", "",
-                localDataDir, true, (AccountSession? updated) => {
-                    activeSess = null;
-                    if (onChanged != null) { onChanged(null); }
-                });
-            worker.AttachTask(Task.Spawn(worker.RunLogoutAsync(curSess, () => { busy = false; })));
-        });
-
-        closeBtn.Click.Add(() => { dialog.Hide(); });
-        dialog.Close.Add(() => {
-            app.Post(() => {
-                passIn.SetText("");
-                passIn.Submit.Clear();
-                loginBtn.Click.Clear();
-                redeemBtn.Click.Clear();
-                verifyBtn.Click.Clear();
-                logoutBtn.Click.Clear();
-                closeBtn.Click.Clear();
-                dialog.Close.Clear();
-            });
-        });
-
-        dialog.Actions(new List<Control> { logoutBtn, verifyBtn, closeBtn, loginBtn });
-        dialog.Show(app);
+        if (host == null) { return; }
+        AccountLoginWindow dlg = new AccountLoginWindow(
+            brandTitle, appId, defaultServerUrl, localDataDir, currentSession, onChanged);
+        host.Open(dlg);
     }
 }
 
-class AccountLoginWorker {
-    App app;
-    Modal dialog;
-    Button loginBtn;
-    Button verifyBtn;
-    Button logoutBtn;
-    Button redeemBtn;
-    Input passIn;
-    Input codeIn;
-    Label statusLbl;
-    Label feedback;
-    string appId;
-    string serverUrl;
-    string user;
-    string pass;
-    string mfa;
-    string activationCode;
-    string localDataDir;
-    bool shareSuite;
-    AccountSessionCallback? onChanged;
-    long taskHandle;
+internal class AccountLoginWindow : Window {
+    private string pid;
+    private string resolvedBrand;
+    private string initServer;
+    private string localDataDir;
+    private bool serverLocked;
+    private AccountSession? activeSess;
+    private AccountSessionCallback? onChanged;
+    private bool busy;
 
-    public AccountLoginWorker(App app, Modal dialog, Button loginBtn, Button verifyBtn, Button logoutBtn, Button redeemBtn,
-        Input passIn, Input codeIn, Label statusLbl, Label feedback, string appId, string serverUrl, string user,
-        string pass, string mfa, string activationCode, string localDataDir, bool shareSuite, AccountSessionCallback? onChanged) {
-        this.app = app;
-        this.dialog = dialog;
-        this.loginBtn = loginBtn;
-        this.verifyBtn = verifyBtn;
-        this.logoutBtn = logoutBtn;
-        this.redeemBtn = redeemBtn;
-        this.passIn = passIn;
-        this.codeIn = codeIn;
-        this.statusLbl = statusLbl;
-        this.feedback = feedback;
+    internal Node? serverIn;
+    internal Node? userIn;
+    internal Node? passIn;
+    internal Node? mfaIn;
+    internal Node? codeIn;
+    internal Node? shareSuite;
+    internal Node? statusLbl;
+    internal Node? feedbackLbl;
+    internal Node? loginBtn;
+    internal Node? redeemBtn;
+    internal Node? verifyBtn;
+    internal Node? logoutBtn;
+
+    public AccountLoginWindow(string brandTitle, string appId, string defaultServerUrl,
+        string localDataDir, AccountSession? currentSession, AccountSessionCallback? onChanged) {
+        AccountReleaseConfig? relCfg = AccountReleaseConfig.Current();
+        string resolvedApp = relCfg != null ? relCfg.ResolveAppTitle(brandTitle) : brandTitle;
+        this.resolvedBrand = relCfg != null ? relCfg.ResolveBrandName("Zan") : "Zan";
+        this.Title = (resolvedApp != null && resolvedApp.Trim() != "") ? (resolvedApp.Trim() + " · 账户与商业授权") : (this.resolvedBrand + " 账户与商业授权");
+        this.pid = appId == null ? "" : appId.Trim().ToLower();
+        this.localDataDir = localDataDir;
+        this.serverLocked = relCfg != null && relCfg.IsServerLocked();
+        this.activeSess = currentSession;
+        this.onChanged = onChanged;
+        this.busy = false;
+
+        if (this.serverLocked && relCfg != null) {
+            this.initServer = relCfg.accountServerUrl.Trim();
+        } else if (currentSession != null && currentSession.serverUrl != null && currentSession.serverUrl != "") {
+            this.initServer = currentSession.serverUrl;
+        } else if (relCfg != null) {
+            this.initServer = relCfg.ResolveAccountServerUrl(defaultServerUrl);
+        } else {
+            this.initServer = defaultServerUrl == null ? "" : defaultServerUrl.Trim();
+        }
+
+        this.Width = 560;
+        this.Height = 470;
+        this.MinWidth = 480;
+        this.MinHeight = 420;
+    }
+
+    protected override void OnLoad() {
+        this.BuildUi(this.resolvedBrand);
+    }
+
+    private void BuildUi(string resolvedBrand) {
+        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+        AccountSession? initSess = this.activeSess;
+        bool authed = initSess != null && initSess.IsAuthenticated();
+
+        Node root = new Node(NodeKind.Column);
+        root.Padding = 16;
+        root.Gap = 10;
+
+        Node st = new Node(NodeKind.Text);
+        st.Text = AccountLoginDialog.FormatSessionStatus(this.activeSess, this.pid, nowUnix);
+        this.statusLbl = st;
+        root.Add(st);
+
+        if (!this.serverLocked) {
+            Node srvIn = new Node(NodeKind.Input);
+            srvIn.Placeholder = "认证服务地址（https://account.example.com）";
+            srvIn.Text = this.initServer;
+            this.serverIn = srvIn;
+            root.Add(srvIn);
+        }
+
+        Node uIn = new Node(NodeKind.Input);
+        uIn.Placeholder = "用户名 / 邮箱";
+        AccountSession? curS = this.activeSess;
+        if (curS != null && curS.username != null && curS.username != "") {
+            uIn.Text = curS.username;
+        }
+        this.userIn = uIn;
+        root.Add(uIn);
+
+        Node pIn = new Node(NodeKind.Password);
+        pIn.Placeholder = "密码";
+        pIn.OnSubmit = () => { this.TriggerLogin(); };
+        this.passIn = pIn;
+        root.Add(pIn);
+
+        Node mIn = new Node(NodeKind.Input);
+        mIn.Placeholder = "开启双因素时填写 6 位验证码（可选）";
+        this.mfaIn = mIn;
+        root.Add(mIn);
+
+        Node redeemRow = new Node(NodeKind.Row);
+        redeemRow.Gap = 8;
+        Node cIn = new Node(NodeKind.Input);
+        cIn.Placeholder = "商业激活码（如 ZAN-XXXX-XXXX-XXXX，可选）";
+        cIn.Flex = 1;
+        this.codeIn = cIn;
+
+        Node rBtn = new Node(NodeKind.Button);
+        rBtn.Text = "兑换激活码";
+        rBtn.Disabled = !authed;
+        rBtn.OnClick = () => { this.TriggerRedeem(); };
+        this.redeemBtn = rBtn;
+
+        redeemRow.Add(cIn);
+        redeemRow.Add(rBtn);
+        root.Add(redeemRow);
+
+        Node share = new Node(NodeKind.Checkbox);
+        share.Text = "在本机 " + resolvedBrand + " 套件软件间共享加密登录态（AES-256-GCM）";
+        share.Checked = true;
+        this.shareSuite = share;
+        root.Add(share);
+
+        Node fb = new Node(NodeKind.Muted);
+        fb.Text = "";
+        this.feedbackLbl = fb;
+        root.Add(fb);
+
+        Node spacer = new Node(NodeKind.Spacer);
+        spacer.Flex = 1;
+        root.Add(spacer);
+
+        Node actions = new Node(NodeKind.Row);
+        actions.Gap = 8;
+
+        Node outBtn = new Node(NodeKind.Button);
+        outBtn.Text = "退出登录";
+        outBtn.Disabled = !authed;
+        outBtn.OnClick = () => { this.TriggerLogout(); };
+        this.logoutBtn = outBtn;
+
+        Node verBtn = new Node(NodeKind.Button);
+        verBtn.Text = "校验商业权益";
+        verBtn.Disabled = !authed;
+        verBtn.OnClick = () => { this.TriggerVerify(); };
+        this.verifyBtn = verBtn;
+
+        Node closeBtn = new Node(NodeKind.Button);
+        closeBtn.Text = "关闭";
+        closeBtn.OnClick = () => { this.Close(); };
+
+        Node logBtn = new Node(NodeKind.PrimaryButton);
+        logBtn.Text = authed ? "切换 / 重新登录" : "登录";
+        logBtn.OnClick = () => { this.TriggerLogin(); };
+        this.loginBtn = logBtn;
+
+        actions.Add(outBtn);
+        actions.Add(verBtn);
+        actions.Add(closeBtn);
+        actions.Add(logBtn);
+        root.Add(actions);
+
+        this.SetRoot(root);
+    }
+
+    internal void SetFeedback(string text) {
+        Node? fb = this.feedbackLbl;
+        if (fb != null) { fb.Text = text; }
+    }
+
+    internal void SetStatus(string text) {
+        Node? st = this.statusLbl;
+        if (st != null) { st.Text = text; }
+    }
+
+    internal void SetButtonsBusy(bool isBusy, bool authed) {
+        this.busy = isBusy;
+        Node? l = this.loginBtn;
+        Node? v = this.verifyBtn;
+        Node? o = this.logoutBtn;
+        Node? r = this.redeemBtn;
+        if (l != null) { l.Disabled = isBusy; }
+        if (v != null) { v.Disabled = isBusy || !authed; }
+        if (o != null) { o.Disabled = isBusy || !authed; }
+        if (r != null) { r.Disabled = isBusy || !authed; }
+    }
+
+    internal void NotifySessionChanged(AccountSession? updated) {
+        this.activeSess = updated;
+        AccountSessionCallback? cb = this.onChanged;
+        if (cb != null) { cb(updated); }
+    }
+
+    private void TriggerLogin() {
+        if (this.busy) { return; }
+        Node? sIn = this.serverIn;
+        Node? uIn = this.userIn;
+        Node? pIn = this.passIn;
+        Node? mIn = this.mfaIn;
+        Node? cIn = this.codeIn;
+        Node? sh = this.shareSuite;
+
+        string rawSrv = this.serverLocked ? this.initServer : (sIn != null ? sIn.Text : "");
+        string srv = rawSrv == null ? "" : rawSrv.Trim();
+        string usr = (uIn != null && uIn.Text != null) ? uIn.Text.Trim() : "";
+        string pwd = (pIn != null && pIn.Text != null) ? pIn.Text : "";
+        string mfa = (mIn != null && mIn.Text != null) ? mIn.Text.Trim() : "";
+        string actCode = (cIn != null && cIn.Text != null) ? cIn.Text.Trim() : "";
+        bool share = sh != null && sh.Checked;
+
+        if (srv == "" || usr == "" || pwd == "") {
+            this.SetFeedback(this.serverLocked ? "请填写账户和密码" : "请填写认证服务地址、账户和密码");
+            return;
+        }
+        string urlErr = "";
+        if (!AccountEndpointPolicy.IsAllowedAuthUrl(srv, out urlErr)) {
+            this.SetFeedback(urlErr);
+            return;
+        }
+        this.SetButtonsBusy(true, false);
+        this.SetFeedback(actCode != "" ? "正在登录并兑换商业激活码..." : "正在登录并签发加密权益...");
+
+        AccountLoginWorker worker = new AccountLoginWorker(
+            this, this.pid, srv, usr, pwd, mfa, actCode, this.localDataDir, share);
+        worker.AttachTask(Task.Spawn(worker.RunLoginAsync()));
+    }
+
+    private void TriggerRedeem() {
+        if (this.busy) { return; }
+        AccountSession? curSess = this.activeSess;
+        if (curSess == null || !curSess.IsAuthenticated()) {
+            this.SetFeedback("请先登录账户，或填好账号密码与激活码后直接点击「登录」一步完成兑换");
+            return;
+        }
+        Node? cIn = this.codeIn;
+        string actCode = (cIn != null && cIn.Text != null) ? cIn.Text.Trim() : "";
+        if (actCode == "") {
+            this.SetFeedback("请输入商业激活码（如 ZAN-PRO-2026-SUITE）");
+            return;
+        }
+        Node? sh = this.shareSuite;
+        bool share = sh != null && sh.Checked;
+        this.SetButtonsBusy(true, true);
+        this.SetFeedback("正在向授权中心兑换激活码...");
+
+        AccountLoginWorker worker = new AccountLoginWorker(
+            this, this.pid, curSess.serverUrl, curSess.username, "", "", actCode, this.localDataDir, share);
+        worker.AttachTask(Task.Spawn(worker.RunRedeemAsync(curSess)));
+    }
+
+    private void TriggerVerify() {
+        AccountSession? curSess = this.activeSess;
+        if (this.busy || curSess == null || !curSess.IsAuthenticated()) { return; }
+        Node? sh = this.shareSuite;
+        bool share = sh != null && sh.Checked;
+        this.SetButtonsBusy(true, true);
+        this.SetFeedback("正在向服务端实时校验商业权益与席位...");
+
+        AccountLoginWorker worker = new AccountLoginWorker(
+            this, this.pid, curSess.serverUrl, curSess.username, "", "", "", this.localDataDir, share);
+        worker.AttachTask(Task.Spawn(worker.RunVerifyAsync(curSess)));
+    }
+
+    private void TriggerLogout() {
+        AccountSession? curSess = this.activeSess;
+        if (this.busy || curSess == null || !curSess.IsAuthenticated()) { return; }
+        this.SetButtonsBusy(true, false);
+        this.SetFeedback("正在安全退出...");
+
+        AccountLoginWorker worker = new AccountLoginWorker(
+            this, this.pid, curSess.serverUrl, curSess.username, "", "", "", this.localDataDir, true);
+        worker.AttachTask(Task.Spawn(worker.RunLogoutAsync(curSess)));
+    }
+
+    protected override void OnClose() {
+        Node? p = this.passIn;
+        if (p != null) { p.Text = ""; }
+        this.serverIn = null;
+        this.userIn = null;
+        this.passIn = null;
+        this.mfaIn = null;
+        this.codeIn = null;
+        this.shareSuite = null;
+        this.statusLbl = null;
+        this.feedbackLbl = null;
+        this.loginBtn = null;
+        this.redeemBtn = null;
+        this.verifyBtn = null;
+        this.logoutBtn = null;
+        this.onChanged = null;
+    }
+}
+
+internal class AccountLoginWorker {
+    private AccountLoginWindow dlg;
+    private string appId;
+    private string serverUrl;
+    private string user;
+    private string pass;
+    private string mfa;
+    private string activationCode;
+    private string localDataDir;
+    private bool shareSuite;
+    private long taskHandle;
+
+    public AccountLoginWorker(AccountLoginWindow dlg, string appId, string serverUrl, string user,
+        string pass, string mfa, string activationCode, string localDataDir, bool shareSuite) {
+        this.dlg = dlg;
         this.appId = appId;
         this.serverUrl = serverUrl;
         this.user = user;
@@ -313,7 +359,6 @@ class AccountLoginWorker {
         this.activationCode = activationCode == null ? "" : activationCode.Trim();
         this.localDataDir = localDataDir;
         this.shareSuite = shareSuite;
-        this.onChanged = onChanged;
         this.taskHandle = 0L;
     }
 
@@ -321,7 +366,7 @@ class AccountLoginWorker {
         this.taskHandle = handle;
     }
 
-    static string StableDeviceId() {
+    private static string StableDeviceId() {
         string h = Environment.GetEnvironmentVariable("HOSTNAME");
         if (h == null || h == "") { h = Environment.GetEnvironmentVariable("COMPUTERNAME"); }
         string u = Environment.GetEnvironmentVariable("USER");
@@ -330,7 +375,7 @@ class AccountLoginWorker {
         return "desktop-" + raw;
     }
 
-    public async void RunLoginAsync(Action onDone) {
+    public async void RunLoginAsync() {
         AccountClient cli = new AccountClient(this.serverUrl, this.appId, AccountLoginWorker.StableDeviceId());
         AccountLoginResult res = await cli.LoginAsync(this.user, this.pass, this.mfa);
         AccountSession? loggedSess = res != null ? res.session : null;
@@ -351,52 +396,32 @@ class AccountLoginWorker {
             string saveErr = "";
             AccountSessionStore.Save(finalSess, this.localDataDir, this.shareSuite, out saveErr);
             long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-            AccountSessionCallback? cb = this.onChanged;
-            this.app.Post(() => {
-                if (onDone != null) { onDone(); }
-                this.passIn.SetText("");
-                if (cb != null) {
-                    cb(finalSess);
-                }
+            this.dlg.Dispatch(() => {
+                Node? p = this.dlg.passIn;
+                if (p != null) { p.Text = ""; }
+                this.dlg.NotifySessionChanged(finalSess);
                 if (redeemFailed) {
-                    if (this.dialog.IsOpen()) {
-                        this.loginBtn.Disabled.Set(false);
-                        this.verifyBtn.Disabled.Set(false);
-                        this.logoutBtn.Disabled.Set(false);
-                        this.redeemBtn.Disabled.Set(false);
-                        this.statusLbl.Text.Set("当前已登录：" + finalSess.SummaryLine(this.appId, nowUnix));
-                        this.feedback.Text.Set("已登录，但激活码兑换未通过：" + redeemNote);
-                    }
-                    Message.Warning(this.app, "已登录，激活码未兑换：" + redeemNote);
-                    this.app.RequestRedraw();
+                    this.dlg.SetButtonsBusy(false, true);
+                    this.dlg.SetStatus("当前已登录：" + finalSess.SummaryLine(this.appId, nowUnix));
+                    this.dlg.SetFeedback("已登录，但激活码兑换未通过：" + redeemNote);
+                    Layer.Toast(this.dlg, "已登录，激活码未兑换：" + redeemNote);
                     return;
                 }
-                if (redeemNote != "") {
-                    Message.Success(this.app, redeemNote);
-                } else {
-                    Message.Success(this.app, "账户已登录：" + finalSess.SummaryLine(this.appId, nowUnix));
-                }
-                if (this.dialog.IsOpen()) {
-                    this.dialog.Hide();
-                }
-                this.app.RequestRedraw();
+                Layer.Toast(this.dlg, redeemNote != "" ? redeemNote : ("账户已登录：" + finalSess.SummaryLine(this.appId, nowUnix)));
+                this.dlg.Close();
             });
             return;
         }
         string msg = (res != null && res.errorMessage != null && res.errorMessage != "")
             ? res.errorMessage
             : "登录失败，请检查账号密码或网络连接";
-        this.app.Post(() => {
-            if (onDone != null) { onDone(); }
-            if (this.dialog.IsOpen()) {
-                this.loginBtn.Disabled.Set(false);
-                this.feedback.Text.Set(msg);
-                this.app.RequestRedraw();
-            }
+        this.dlg.Dispatch(() => {
+            this.dlg.SetButtonsBusy(false, false);
+            this.dlg.SetFeedback(msg);
         });
     }
 
-    public async void RunRedeemAsync(AccountSession current, Action onDone) {
+    public async void RunRedeemAsync(AccountSession current) {
         AccountClient cli = new AccountClient(this.serverUrl, this.appId, AccountLoginWorker.StableDeviceId());
         AccountRedeemResult rr = await cli.RedeemActivationCodeAsync(current, this.activationCode, this.appId);
         bool ok = rr != null && rr.ok;
@@ -408,31 +433,22 @@ class AccountLoginWorker {
         string note = (rr != null && rr.message != null && rr.message != "")
             ? rr.message
             : (ok ? "激活码兑换成功" : "激活码兑换失败");
-        AccountSessionCallback? cb1 = this.onChanged;
-        this.app.Post(() => {
-            if (onDone != null) { onDone(); }
-            if (this.dialog.IsOpen()) {
-                this.redeemBtn.Disabled.Set(false);
-                this.verifyBtn.Disabled.Set(false);
-                this.feedback.Text.Set(note);
-                if (ok) {
-                    this.codeIn.SetText("");
-                    if (current != null && current.IsAuthenticated()) {
-                        this.statusLbl.Text.Set("当前已登录：" + current.SummaryLine(this.appId, nowUnix) + " · RS256已更新");
-                    }
-                    Message.Success(this.app, note);
-                } else {
-                    Message.Warning(this.app, note);
+        this.dlg.Dispatch(() => {
+            this.dlg.SetButtonsBusy(false, true);
+            this.dlg.SetFeedback(note);
+            if (ok) {
+                Node? c = this.dlg.codeIn;
+                if (c != null) { c.Text = ""; }
+                if (current != null && current.IsAuthenticated()) {
+                    this.dlg.SetStatus("当前已登录：" + current.SummaryLine(this.appId, nowUnix) + " · RS256已更新");
+                    this.dlg.NotifySessionChanged(current);
                 }
-                if (ok && cb1 != null && current != null) {
-                    cb1(current);
-                }
-                this.app.RequestRedraw();
             }
+            Layer.Toast(this.dlg, note);
         });
     }
 
-    public async void RunVerifyAsync(AccountSession current, Action onDone) {
+    public async void RunVerifyAsync(AccountSession current) {
         if (current != null && (current.deviceId == null || current.deviceId == "")) {
             current.deviceId = AccountLoginWorker.StableDeviceId();
         }
@@ -443,46 +459,27 @@ class AccountLoginWorker {
         string summary = ok
             ? ("服务端校验通过（" + vr.edition.ToUpper() + " · " + vr.reason + "）")
             : ("服务端校验未通过：" + (vr != null ? vr.reason : "校验失败"));
-        AccountSessionCallback? cb2 = this.onChanged;
-        this.app.Post(() => {
-            if (onDone != null) { onDone(); }
-            if (this.dialog.IsOpen()) {
-                this.verifyBtn.Disabled.Set(false);
-                this.redeemBtn.Disabled.Set(false);
-                this.feedback.Text.Set(summary);
-                if (current != null && current.IsAuthenticated()) {
-                    this.statusLbl.Text.Set("当前已登录：" + current.SummaryLine(this.appId, nowUnix));
-                }
-                if (ok) { Message.Success(this.app, summary); }
-                else { Message.Warning(this.app, summary); }
-                if (cb2 != null && current != null) {
-                    cb2(current);
-                }
-                this.app.RequestRedraw();
+        this.dlg.Dispatch(() => {
+            this.dlg.SetButtonsBusy(false, true);
+            this.dlg.SetFeedback(summary);
+            if (current != null && current.IsAuthenticated()) {
+                this.dlg.SetStatus("当前已登录：" + current.SummaryLine(this.appId, nowUnix));
+                this.dlg.NotifySessionChanged(current);
             }
+            Layer.Toast(this.dlg, summary);
         });
     }
 
-    public async void RunLogoutAsync(AccountSession current, Action onDone) {
+    public async void RunLogoutAsync(AccountSession current) {
         if (current != null && current.serverUrl != null && current.serverUrl != "") {
             AccountClient cli = new AccountClient(current.serverUrl, this.appId, AccountLoginWorker.StableDeviceId());
             AccountLoginResult _r = await cli.LogoutAsync(current);
         }
         AccountSessionStore.Clear(this.localDataDir, true);
-        AccountSessionCallback? cb3 = this.onChanged;
-        this.app.Post(() => {
-            if (onDone != null) { onDone(); }
-            if (cb3 != null) {
-                cb3(null);
-            }
-            Message.Info(this.app, "已安全退出商业账户（本地核心功能继续离线可用）");
-            if (this.dialog.IsOpen()) {
-                this.dialog.Hide();
-            }
-            this.app.RequestRedraw();
+        this.dlg.Dispatch(() => {
+            this.dlg.NotifySessionChanged(null);
+            Layer.Toast(this.dlg, "已安全退出商业账户（本地核心功能继续离线可用）");
+            this.dlg.Close();
         });
     }
 }
-
-// 账户登录、刷新或退出后通知宿主应用的统一回调委托。
-public delegate void AccountSessionCallback(AccountSession? session);

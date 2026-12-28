@@ -1,7 +1,7 @@
 name = "Zan.Account.UI"
 namespace_root = "Zan.Account.UI"
-version = "1.0.0"
-description = "Reusable Zan.Gui login, account status, and suite-wide session dialog for ZanOffice, ZanMind, ZanCAD, and ZanPS"
+version = "2.0.0"
+description = "Reusable Zan.Gui 2.0 login, account status, legal/diagnostics, update, and feature-gate dialogs for ZanOffice, ZanMind, ZanCAD, and ZanPS"
 author = "Zan Team"
 license = "LicenseRef-Zan-MIT-Custom"
 capabilities = ["File", "Net", "Native", "Clipboard", "Process"]
@@ -9,5 +9,5 @@ capabilities = ["File", "Net", "Native", "Clipboard", "Process"]
 [dependencies]
 Zan.Account = { version = "^1.0.0", source = "github:joyspinch/zan-account#main" }
 Zan.AppUpdate = { version = "^1.0.0", source = "github:joyspinch/zan-appupdate#main" }
-Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Gui = { version = "^2.0.0", source = "github:joyspinch/zan-gui#main" }
 Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }
