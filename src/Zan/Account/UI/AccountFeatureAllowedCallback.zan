@@ -1,0 +1,5 @@
+
+namespace Zan.Account.UI;
+
+// 商业功能通过服务端权益校验（或 RS256 离线签名宽限）后的放行回调。
+public delegate void AccountFeatureAllowedCallback();

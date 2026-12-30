@@ -1,14 +1,10 @@
 using System;
-using System.Collections.Generic;
-using System.Threading;
 using Zan.Account;
 using Zan.Gui;
 using Zan.Gui.Core;
 
 namespace Zan.Account.UI;
 
-// 商业功能通过服务端权益校验（或 RS256 离线签名宽限）后的放行回调。
-public delegate void AccountFeatureAllowedCallback();
 
 // 统一商业功能门禁弹窗（Zan.Gui 2.0，供 ZanOffice / ZanMind / ZanCAD / ZanPS 共用）：
 //   - 核心基础功能（view/edit/save/export_pdf/local_file）零登录、零网络立即放行；
